@@ -6,10 +6,10 @@ import (
 )
 
 // MinHostManagerChartVersion is the oldest host-manager chart this operator
-// installs. Charts before 0.33.0 still ship a ClusterRole/roleRef of their
-// own, which the installer identity can no longer create; hosts before 0.35.4
-// lack the /-/check contract (kdex-tech/host-manager#310) that the bundled
-// @kdex-tech/ui script library (>= 1.3.0) relies on.
+// installs: hosts before 0.35.4 lack the /-/check contract
+// (kdex-tech/host-manager#310) that the bundled @kdex-tech/ui script library
+// (>= 1.3.0) relies on. Prereleases of the floor (0.35.4-rc1) sort below it
+// and are refused; build metadata (0.35.4+b1) is ignored.
 const MinHostManagerChartVersion = "0.35.4"
 
 // ConditionReasonHostManagerChartUnsupported is the reason on a host whose
@@ -18,7 +18,7 @@ const ConditionReasonHostManagerChartUnsupported kdexv1alpha1.ConditionReason = 
 
 // checkHostManagerChartVersion refuses any explicit pin that is not strict
 // semver at or above MinHostManagerChartVersion (ranges and tags such as
-// "^0.33" or "latest" included: the floor cannot be verified for them). An
+// "^0.35" or "latest" included: the floor cannot be verified for them). An
 // empty version is accepted: the shipped default leaves it empty and Helm
 // resolves the registry's latest chart.
 func checkHostManagerChartVersion(version string) error {
@@ -27,10 +27,21 @@ func checkHostManagerChartVersion(version string) error {
 	}
 	v, err := semver.StrictNewVersion(version)
 	if err != nil {
-		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is not an exact semantic version; at least %s is required", version, MinHostManagerChartVersion)
+		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is not an exact semantic version; %s", version, chartVersionRemedy)
 	}
 	if v.LessThan(semver.MustParse(MinHostManagerChartVersion)) {
-		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is older than the minimum supported %s", version, MinHostManagerChartVersion)
+		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is older than the minimum supported %s (prereleases of %s count as older); %s", version, MinHostManagerChartVersion, MinHostManagerChartVersion, chartVersionRemedy)
 	}
 	return nil
+}
+
+// chartVersionRemedy tells the reader of a refusal how to clear it.
+const chartVersionRemedy = "set spec.helm.hostManager.version (or the operator's config.hostDefault.chart.version) to an exact version >= " + MinHostManagerChartVersion + ", or leave it empty for the latest"
+
+// CheckDefaultHostManagerChartVersion reports whether the cluster-wide
+// default host-manager chart version would be refused. A refused default
+// degrades every host that does not pin its own version, so the operator logs
+// it at startup.
+func CheckDefaultHostManagerChartVersion(version string) error {
+	return checkHostManagerChartVersion(version)
 }

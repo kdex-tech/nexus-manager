@@ -307,6 +307,9 @@ func main() {
 	}
 
 	conf := configuration.LoadConfiguration(configFile, scheme)
+	if err := controller.CheckDefaultHostManagerChartVersion(conf.HostDefault.Chart.Version); err != nil {
+		setupLog.Error(err, "the default host-manager chart version is refused; every host without its own pin will be Degraded")
+	}
 	requeueDelay := time.Duration(requeueDelaySeconds) * time.Second
 
 	registryLog := logger.WithName("npm-registry")

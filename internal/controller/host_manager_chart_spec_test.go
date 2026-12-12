@@ -21,15 +21,29 @@ import (
 )
 
 func TestCheckHostManagerChartVersion(t *testing.T) {
-	for _, v := range []string{"0.35.4", "0.40.0", "1.0.0"} {
+	for _, v := range []string{MinHostManagerChartVersion, MinHostManagerChartVersion + "+b1", "0.36.0-rc1", "0.40.0", "1.0.0"} {
 		if err := checkHostManagerChartVersion(v); err != nil {
 			t.Errorf("%q: unexpected error %v", v, err)
 		}
 	}
-	for _, v := range []string{"0.32.0", "0.33.0", "0.35.3", "^0.35", "latest", "0.35"} {
-		if err := checkHostManagerChartVersion(v); err == nil {
+	for _, v := range []string{"0.32.0", "0.33.0", "0.35.3", MinHostManagerChartVersion + "-rc1", "v" + MinHostManagerChartVersion, "^0.35", "latest", "0.35"} {
+		err := checkHostManagerChartVersion(v)
+		if err == nil {
 			t.Errorf("%q: want an error", v)
+			continue
 		}
+		if !strings.Contains(err.Error(), "leave it empty") {
+			t.Errorf("%q: refusal %q does not say how to clear it", v, err)
+		}
+	}
+}
+
+func TestCheckDefaultHostManagerChartVersion(t *testing.T) {
+	if err := CheckDefaultHostManagerChartVersion(""); err != nil {
+		t.Errorf("empty default: %v", err)
+	}
+	if err := CheckDefaultHostManagerChartVersion("0.35.3"); err == nil {
+		t.Error("0.35.3 default: want an error")
 	}
 }
 
