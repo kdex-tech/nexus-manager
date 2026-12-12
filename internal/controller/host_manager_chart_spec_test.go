@@ -21,12 +21,12 @@ import (
 )
 
 func TestCheckHostManagerChartVersion(t *testing.T) {
-	for _, v := range []string{"0.33.0", "0.34.1", "1.0.0"} {
+	for _, v := range []string{"0.35.4", "0.40.0", "1.0.0"} {
 		if err := checkHostManagerChartVersion(v); err != nil {
 			t.Errorf("%q: unexpected error %v", v, err)
 		}
 	}
-	for _, v := range []string{"0.32.0", "0.32.9", "^0.33", "latest", "0.33"} {
+	for _, v := range []string{"0.32.0", "0.33.0", "0.35.3", "^0.35", "latest", "0.35"} {
 		if err := checkHostManagerChartVersion(v); err == nil {
 			t.Errorf("%q: want an error", v)
 		}

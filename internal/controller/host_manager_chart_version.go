@@ -6,9 +6,11 @@ import (
 )
 
 // MinHostManagerChartVersion is the oldest host-manager chart this operator
-// installs. Older charts still ship a ClusterRole/roleRef of their own, which
-// the installer identity can no longer create.
-const MinHostManagerChartVersion = "0.33.0"
+// installs. Charts before 0.33.0 still ship a ClusterRole/roleRef of their
+// own, which the installer identity can no longer create; hosts before 0.35.4
+// lack the /-/check contract (kdex-tech/host-manager#310) that the bundled
+// @kdex-tech/ui script library (>= 1.3.0) relies on.
+const MinHostManagerChartVersion = "0.35.4"
 
 // ConditionReasonHostManagerChartUnsupported is the reason on a host whose
 // host-manager chart version is below MinHostManagerChartVersion.
