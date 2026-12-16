@@ -10,6 +10,7 @@ require (
 	github.com/kdex-tech/dmapper v0.2.0
 	github.com/onsi/ginkgo/v2 v2.28.1
 	github.com/onsi/gomega v1.39.1
+	github.com/pb33f/doctor v0.0.50
 	github.com/stretchr/testify v1.11.1
 	golang.org/x/text v0.34.0
 	helm.sh/helm/v4 v4.1.3
@@ -134,7 +135,6 @@ require (
 	github.com/oasdiff/yaml3 v0.0.0-20250309153720-d2182401db90 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
-	github.com/pb33f/doctor v0.0.50 // indirect
 	github.com/pb33f/jsonpath v0.8.2 // indirect
 	github.com/pb33f/libopenapi v0.36.0 // indirect
 	github.com/pb33f/libopenapi-validator v0.13.1 // indirect
