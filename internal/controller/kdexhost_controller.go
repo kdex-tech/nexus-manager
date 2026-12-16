@@ -143,8 +143,8 @@ const ConditionReferenceNamespacesDisabled = "ReferenceNamespacesDisabled"
 // Release B (v0.9.0) deleted the legacy-RBAC cleanup that kept it current, but
 // hosts reconciled by an earlier build still carry it, frozen at its last
 // value (typically Unknown, LegacyRBACReadFailed). Reconcile drops it from
-// their status; nothing else would. Remove this once no host can still carry
-// it.
+// their status; nothing else would. Remove this after v0.10.0, once no fleet
+// host still carries it.
 const conditionLegacyRBACPresent = "LegacyRBACPresent"
 
 func setReferenceNamespacesCondition(host *kdexv1alpha1.KDexHost) {
@@ -546,13 +546,10 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 
 	log.Info("calling reconcileHelmReleases", "host", host.Name)
-	helmOp, err := r.reconcileHelmReleases(ctx, &host, secrets, log)
+	helmOp, helmErr := r.reconcileHelmReleases(ctx, &host, secrets, log)
 	// A refused host is reported below, once the internal host is mirrored.
-	var refusal *refusalError
-	if errors.As(err, &refusal) {
-		err = nil
-	}
-	if err != nil {
+	refusal, isRefused := asRefusal(helmErr)
+	if helmErr != nil && !isRefused {
 		kdexv1alpha1.SetConditions(
 			&host.Status.Conditions,
 			kdexv1alpha1.ConditionStatuses{
@@ -561,9 +558,9 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				Ready:       metav1.ConditionFalse,
 			},
 			kdexv1alpha1.ConditionReasonReconcileSuccess,
-			err.Error(),
+			helmErr.Error(),
 		)
-		return ctrl.Result{}, err
+		return ctrl.Result{}, helmErr
 	}
 
 	// Always update the internal host resource, even if Helm is in progress or failed.
@@ -592,18 +589,9 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	// change is an event: nothing here can clear the refusal, so a requeue
 	// would only refuse it again (#70). Its Degraded condition says why, and
 	// outranks an unresolved reference, which its own watch wakes.
-	if refusal != nil {
+	if isRefused {
 		log.V(1).Info("host is refused; waiting for a spec change", "host", host.Name, "namespace", host.Namespace, "reason", refusal.reason)
-		kdexv1alpha1.SetConditions(
-			&host.Status.Conditions,
-			kdexv1alpha1.ConditionStatuses{
-				Degraded:    metav1.ConditionTrue,
-				Progressing: metav1.ConditionFalse,
-				Ready:       metav1.ConditionFalse,
-			},
-			refusal.reason,
-			refusal.Error(),
-		)
+		setRefusedConditions(&host, refusal)
 		return ctrl.Result{}, nil
 	}
 

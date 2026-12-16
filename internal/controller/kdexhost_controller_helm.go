@@ -513,8 +513,8 @@ func (r *KDexHostReconciler) reconcileHelmReleases(ctx context.Context, host *kd
 	// only to be refused again. And it is not retried: only a change to what
 	// the hash covers can clear it, and a spec change is an event (#70).
 	if err := r.checkHelmRefusal(host); err != nil {
-		var refusal *refusalError
-		if !errors.As(err, &refusal) {
+		refusal, ok := asRefusal(err)
+		if !ok {
 			return controllerutil.OperationResultNone, err
 		}
 		return controllerutil.OperationResultNone, r.recordHelmRefusal(ctx, key, latestHost, currentHash, refusal)
@@ -926,8 +926,9 @@ func (r *KDexHostReconciler) updateHelmStatus(ctx context.Context, namespace, na
 		// no longer stands. The refusal of the spec that does is the host's
 		// outcome, and the run's must not overwrite it (#70). What the run
 		// did to the companion record is still true, and is still written.
-		var ownRefusal, specRefusal *refusalError
-		keepRefusal := errors.As(r.checkHelmRefusal(host), &specRefusal) && !errors.As(err, &ownRefusal)
+		_, ownRefusal := asRefusal(err)
+		_, specRefused := asRefusal(r.checkHelmRefusal(host))
+		keepRefusal := specRefused && !ownRefusal
 		if !keepRefusal {
 			setHelmOutcome(host, hash, r.ControllerID, err)
 		}
@@ -959,20 +960,19 @@ func setHelmOutcome(host *kdexv1alpha1.KDexHost, hash, controllerID string, err 
 		// and decide whether to retry (see reconcileHelmReleases#3b/#3c). The
 		// attempt was counted when it started.
 		host.Status.Attributes[AttributeHelmReleaseLastAttempt] = time.Now().UTC().Format(time.RFC3339)
-		reason := kdexv1alpha1.ConditionReasonReconcileError
-		var refusal *refusalError
-		if errors.As(err, &refusal) {
-			reason = refusal.reason
+		if refusal, ok := asRefusal(err); ok {
+			setRefusedConditions(host, refusal)
+		} else {
+			kdexv1alpha1.SetConditions(
+				&host.Status.Conditions,
+				kdexv1alpha1.ConditionStatuses{
+					Progressing: metav1.ConditionFalse,
+					Degraded:    metav1.ConditionTrue,
+				},
+				kdexv1alpha1.ConditionReasonReconcileError,
+				err.Error(),
+			)
 		}
-		kdexv1alpha1.SetConditions(
-			&host.Status.Conditions,
-			kdexv1alpha1.ConditionStatuses{
-				Progressing: metav1.ConditionFalse,
-				Degraded:    metav1.ConditionTrue,
-			},
-			reason,
-			err.Error(),
-		)
 	} else {
 		host.Status.Attributes[AttributeHelmReleaseStatus] = HelmStatusCompleted
 		delete(host.Status.Attributes, AttributeHelmReleaseError)
@@ -1011,13 +1011,29 @@ func (r *KDexHostReconciler) reconcileHostManagerChart(ctx context.Context, helm
 
 // checkHostManagerChart refuses a host whose effective host-manager chart
 // version (per-host pin over the cluster default) is below the supported
-// minimum. It runs before any Helm call.
+// minimum. It runs before any Helm call, and reads only the version: the
+// reconcile has just built the whole chart spec for the release hash, and the
+// refusal needs none of the rest.
 func (r *KDexHostReconciler) checkHostManagerChart(host *kdexv1alpha1.KDexHost) error {
-	spec, err := r.buildHostManagerChartSpec(host)
-	if err != nil {
-		return err
+	return checkHostManagerChartVersion(effectiveHostManagerVersion(host, r.hostDefaultChartVersion()))
+}
+
+// hostDefaultChartVersion is the cluster-wide default host-manager chart
+// version, read under the lock that guards the configuration.
+func (r *KDexHostReconciler) hostDefaultChartVersion() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.Configuration.HostDefault.Chart.Version
+}
+
+// effectiveHostManagerVersion is the host-manager chart version a host
+// installs: its own pin, or else the cluster default.
+func effectiveHostManagerVersion(host *kdexv1alpha1.KDexHost, defaultVersion string) string {
+	if host.Spec.Helm != nil && host.Spec.Helm.HostManager != nil && host.Spec.Helm.HostManager.Version != "" {
+		return host.Spec.Helm.HostManager.Version
 	}
-	return checkHostManagerChartVersion(spec.Version)
+	return defaultVersion
 }
 
 // checkHelmRefusal returns the *refusalError of a host the operator will not
@@ -1025,8 +1041,8 @@ func (r *KDexHostReconciler) checkHostManagerChart(host *kdexv1alpha1.KDexHost) 
 // companions cannot all be fetched safely installs none of its charts, the
 // host-manager chart included -- or one whose host-manager chart is below the
 // supported minimum. Both are decided from the spec and the operator's
-// configuration alone, with nothing fetched. Any other error is a failure to
-// decide.
+// configuration alone, with nothing fetched or decoded, so it returns nothing
+// but a *refusalError or nil.
 func (r *KDexHostReconciler) checkHelmRefusal(host *kdexv1alpha1.KDexHost) error {
 	if err := checkCompanionSources(host); err != nil {
 		return err
@@ -1039,6 +1055,12 @@ func (r *KDexHostReconciler) checkHelmRefusal(host *kdexv1alpha1.KDexHost) error
 // or the error that kept it from being recorded. A refusal already recorded
 // for hash is not written again: latest is the host as last read, and a
 // refused host that writes nothing raises no event to wake it again.
+//
+// A failed write returns a plain error on purpose, never one that wraps the
+// refusal (%w): Reconcile does not requeue a refusal (asRefusal), so a
+// refusal it could find inside the write's error would leave the host
+// unrecorded and never retried. The plain error takes Reconcile's error path,
+// and its backoff retries the write.
 //
 // Teardown is untouched by a refusal: it uninstalls from the record and the
 // release labels, and never reads the spec this refuses.
@@ -1113,11 +1135,7 @@ func (r *KDexHostReconciler) buildHostManagerChartSpec(host *kdexv1alpha1.KDexHo
 	}
 
 	chartName := hostDefault.Chart.Name
-	version := hostDefault.Chart.Version
-
-	if host.Spec.Helm != nil && host.Spec.Helm.HostManager != nil && host.Spec.Helm.HostManager.Version != "" {
-		version = host.Spec.Helm.HostManager.Version
-	}
+	version := effectiveHostManagerVersion(host, hostDefault.Chart.Version)
 
 	// Set last so they override all other configurations
 
@@ -1401,6 +1419,32 @@ type refusalError struct {
 }
 
 func (e *refusalError) Error() string { return e.msg }
+
+// asRefusal returns the *refusalError in err's chain, if there is one.
+func asRefusal(err error) (*refusalError, bool) {
+	var refusal *refusalError
+	if errors.As(err, &refusal) {
+		return refusal, true
+	}
+	return nil, false
+}
+
+// setRefusedConditions makes host look refused: Degraded, not Progressing and
+// not Ready, under the refusal's reason and with its message. It is the one
+// place that says what a refused host looks like, whether Reconcile found the
+// refusal or a helm run did (setHelmOutcome).
+func setRefusedConditions(host *kdexv1alpha1.KDexHost, refusal *refusalError) {
+	kdexv1alpha1.SetConditions(
+		&host.Status.Conditions,
+		kdexv1alpha1.ConditionStatuses{
+			Degraded:    metav1.ConditionTrue,
+			Progressing: metav1.ConditionFalse,
+			Ready:       metav1.ConditionFalse,
+		},
+		refusal.reason,
+		refusal.Error(),
+	)
+}
 
 // refused is a refusalError under reason.
 func refused(reason kdexv1alpha1.ConditionReason, format string, args ...any) error {
