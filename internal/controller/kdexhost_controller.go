@@ -80,6 +80,10 @@ type helmOperation struct {
 	// edited and edited back repeats a hash while the first run of it may
 	// still be going.
 	id uint64
+	// started is set once the run holds a render slot and has begun: from
+	// then on it may be inside Helm, and only a supersede or a teardown
+	// cancels it. A refusal cancels only a run not yet started.
+	started bool
 }
 
 // cachedHelmClient pairs a Helm client with a hash of the secrets it was

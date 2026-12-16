@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/kdex-tech/nexus-manager/internal/utils"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -212,6 +215,92 @@ func TestReconcile_DeletingARefusedHostFinalizes(t *testing.T) {
 			slices.Sort(got)
 			if want := []string{"my-host", "old"}; !slices.Equal(got, want) {
 				t.Errorf("uninstalled = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// refuseHost edits "my-host" in "ns" to a spec the operator refuses.
+func refuseHost(t *testing.T, fc client.Client, tt refusedHostCase) {
+	t.Helper()
+	host := getHost(t, fc, "my-host")
+	host.Spec.Helm = tt.helm()
+	if err := fc.Update(t.Context(), host); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newInFlightReconciler builds a reconciler over "my-host" in "ns", which
+// holds its finalizer and is not refused, whose helm runs go through mock.
+func newInFlightReconciler(t *testing.T, mock utils.HelmClientInterface) (*KDexHostReconciler, client.Client, types.NamespacedName) {
+	t.Helper()
+	host := helmHost("my-host")
+	host.Finalizers = []string{hostFinalizerName}
+	r, fc := newHelmReconciler(t, mock, nil, host)
+	r.RequeueDelay = time.Second
+	createDefaultTranslation(t, fc)
+	return r, fc, types.NamespacedName{Namespace: "ns", Name: "my-host"}
+}
+
+// A run still waiting for a render slot has done nothing yet, and the spec it
+// was started for no longer stands: a refusal cancels it.
+func TestReconcile_ARefusalCancelsAQueuedHelmRun(t *testing.T) {
+	for _, tt := range refusedHostCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := NewMockHelmClient(nil)
+			r, fc, key := newInFlightReconciler(t, mock)
+			// Another host's render holds the fleet's only slot.
+			release, ok := r.acquireHelmRenderSlot(t.Context())
+			if !ok {
+				t.Fatal("could not take the render slot")
+			}
+			defer release()
+			ctx, cancel := context.WithCancel(t.Context())
+			if !r.startHelmRun(ctx, cancel, "ns", "my-host", "hash", nil, logr.Discard()) {
+				t.Fatal("startHelmRun registered nothing")
+			}
+
+			refuseHost(t, fc, tt)
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			awaitNoHelmRun(t, r, key)
+
+			if got := mock.Installed(); len(got) != 0 {
+				t.Errorf("installed = %v, want nothing: the queued run should have been cancelled", got)
+			}
+			assertRefused(t, fc, tt.reason)
+		})
+	}
+}
+
+// A run already in Helm is not cancelled by a refusal: stopping it part-way
+// would leave the host's releases half upgraded. It finishes the spec it was
+// started for, and its outcome does not overwrite the refusal recorded
+// meanwhile, which describes the spec as it now stands.
+func TestReconcile_ARefusalLetsAnInFlightHelmRunFinishAndKeepsTheRefusal(t *testing.T) {
+	for _, tt := range refusedHostCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newBlockingHelmClient("my-host", nil)
+			r, fc, key := newInFlightReconciler(t, mock)
+			runInBackground(t, t.Context(), r, mock, "my-host")
+
+			refuseHost(t, fc, tt)
+			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			assertRefused(t, fc, tt.reason)
+			refusedHash := getHost(t, fc, "my-host").Status.Attributes[AttributeHelmReleaseHash]
+
+			close(mock.proceed)
+			awaitNoHelmRun(t, r, key)
+
+			if !slices.Contains(mock.Installed(), "my-host") {
+				t.Errorf("installed = %v, want the in-flight run to have finished my-host", mock.Installed())
+			}
+			assertRefused(t, fc, tt.reason)
+			if got := getHost(t, fc, "my-host").Status.Attributes[AttributeHelmReleaseHash]; got != refusedHash {
+				t.Errorf("helm hash = %q, want the refusal's %q", got, refusedHash)
 			}
 		})
 	}

@@ -328,6 +328,12 @@ func (r *KDexHostReconciler) computeHelmReleaseHash(host *kdexv1alpha1.KDexHost)
 // no context, but the run count lasts until the goroutine returns. Teardown
 // waits on the count.
 func (r *KDexHostReconciler) registerHelmRun(key types.NamespacedName, cancel context.CancelFunc, hash string) (done func(), ok bool) {
+	_, done, ok = r.registerHelmRunID(key, cancel, hash)
+	return done, ok
+}
+
+// registerHelmRunID is registerHelmRun, also returning the registration's id.
+func (r *KDexHostReconciler) registerHelmRunID(key types.NamespacedName, cancel context.CancelFunc, hash string) (id uint64, done func(), ok bool) {
 	r.mu.Lock()
 	if r.activeHelmOperations == nil {
 		r.activeHelmOperations = make(map[types.NamespacedName]helmOperation)
@@ -335,7 +341,7 @@ func (r *KDexHostReconciler) registerHelmRun(key types.NamespacedName, cancel co
 	if old, active := r.activeHelmOperations[key]; active {
 		if old.hash == hash {
 			r.mu.Unlock()
-			return nil, false
+			return 0, nil, false
 		}
 		// Cancel old generation if it's still running
 		// We do this outside the lock to avoid any potential deadlock if cancel()
@@ -346,7 +352,7 @@ func (r *KDexHostReconciler) registerHelmRun(key types.NamespacedName, cancel co
 		r.mu.Lock()
 	}
 	r.helmRunSeq++
-	id := r.helmRunSeq
+	id = r.helmRunSeq
 	r.activeHelmOperations[key] = helmOperation{cancel: cancel, hash: hash, id: id}
 	if r.helmRuns == nil {
 		r.helmRuns = make(map[types.NamespacedName]int)
@@ -354,7 +360,7 @@ func (r *KDexHostReconciler) registerHelmRun(key types.NamespacedName, cancel co
 	r.helmRuns[key]++
 	r.mu.Unlock()
 
-	return func() {
+	return id, func() {
 		r.mu.Lock()
 		if op, exists := r.activeHelmOperations[key]; exists && op.id == id {
 			delete(r.activeHelmOperations, key)
@@ -367,6 +373,27 @@ func (r *KDexHostReconciler) registerHelmRun(key types.NamespacedName, cancel co
 	}, true
 }
 
+// helmRunBeginKey keys the context value through which a registered run asks
+// beginHelmRun whether it may begin.
+type helmRunBeginKey struct{}
+
+// beginHelmRun marks the run registered as id the host's started one, once it
+// holds a render slot, and reports whether it may go on: false when the run
+// is no longer the host's active one -- cancelled while it waited, or
+// superseded. Deciding under the lock is what keeps a refusal
+// (cancelQueuedHelmRun) and a run's start from both winning.
+func (r *KDexHostReconciler) beginHelmRun(key types.NamespacedName, id uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	op, active := r.activeHelmOperations[key]
+	if !active || op.id != id {
+		return false
+	}
+	op.started = true
+	r.activeHelmOperations[key] = op
+	return true
+}
+
 // startHelmRun registers the helm operation for hash and runs it in a new
 // goroutine, returning false when one for the same hash is already active.
 func (r *KDexHostReconciler) startHelmRun(
@@ -377,10 +404,12 @@ func (r *KDexHostReconciler) startHelmRun(
 	secrets kdexv1alpha1.Secrets,
 	log logr.Logger,
 ) bool {
-	done, ok := r.registerHelmRun(types.NamespacedName{Namespace: namespace, Name: name}, cancel, hash)
+	key := types.NamespacedName{Namespace: namespace, Name: name}
+	id, done, ok := r.registerHelmRunID(key, cancel, hash)
 	if !ok {
 		return false
 	}
+	ctx = context.WithValue(ctx, helmRunBeginKey{}, func() bool { return r.beginHelmRun(key, id) })
 	go func() {
 		defer done()
 		r.runAsyncHelmReconcile(ctx, namespace, name, hash, secrets, log)
@@ -404,6 +433,26 @@ func (r *KDexHostReconciler) cancelHelmOperation(key types.NamespacedName) {
 
 	// Outside the lock: cancel() may synchronously run work that needs it.
 	if active {
+		op.cancel()
+	}
+}
+
+// cancelQueuedHelmRun cancels and forgets the host's Helm operation only if
+// it has not started (beginHelmRun): one still waiting for a render slot has
+// done nothing. A started one may be inside Helm, which takes no context, and
+// a cancel would stop it between one release and the next; it finishes
+// instead, and its outcome does not overwrite a refusal (updateHelmStatus).
+func (r *KDexHostReconciler) cancelQueuedHelmRun(key types.NamespacedName) {
+	r.mu.Lock()
+	op, active := r.activeHelmOperations[key]
+	queued := active && !op.started
+	if queued {
+		delete(r.activeHelmOperations, key)
+	}
+	r.mu.Unlock()
+
+	// Outside the lock: cancel() may synchronously run work that needs it.
+	if queued {
 		op.cancel()
 	}
 }
@@ -649,6 +698,13 @@ func (r *KDexHostReconciler) runAsyncHelmReconcile(
 	}
 	defer release()
 
+	// The run begins only now, and only if it is still the host's: a refusal
+	// cancels a run until here, and never after (cancelQueuedHelmRun).
+	if begin, ok := ctx.Value(helmRunBeginKey{}).(func() bool); ok && !begin() {
+		log.V(2).Info("helm run cancelled before it began", "namespace", namespace, "name", name)
+		return
+	}
+
 	// Read the host only now that the slot is held. The wait above can last
 	// minutes on a serialized fleet, and nothing read before it says what is
 	// still true: the host may have been deleted and fully finalized in the
@@ -860,15 +916,31 @@ func (r *KDexHostReconciler) updateHelmStatus(ctx context.Context, namespace, na
 	log.V(2).Info("updateHelmStatus", "hash", hash, "err", err)
 
 	_, patchErr := r.patchHostStatus(ctx, client.ObjectKey{Namespace: namespace, Name: name}, func(host *kdexv1alpha1.KDexHost) bool {
-		setHelmOutcome(host, hash, r.ControllerID, err)
-		if recordChange != nil {
-			// Written even when empty: the reconcile's status patch preserves a
-			// helm.release. key the server holds, but restores a deleted one
-			// from its own stale snapshot.
-			host.Status.Attributes[AttributeCompanionReleases] = nextCompanionRecord(
-				recordedCompanions(host), *recordChange, declaredCompanions(host))
+		// A cancelled run's outcome belongs to its successor or the
+		// teardown. Asked again here, as late as it can be: the run's own
+		// check came before this read.
+		if ctx.Err() != nil {
+			return false
 		}
-		return true
+		// A run a refusal let finish (cancelQueuedHelmRun) ran a spec that
+		// no longer stands. The refusal of the spec that does is the host's
+		// outcome, and the run's must not overwrite it (#70). What the run
+		// did to the companion record is still true, and is still written.
+		var ownRefusal, specRefusal *refusalError
+		keepRefusal := errors.As(r.checkHelmRefusal(host), &specRefusal) && !errors.As(err, &ownRefusal)
+		if !keepRefusal {
+			setHelmOutcome(host, hash, r.ControllerID, err)
+		}
+		if recordChange == nil {
+			return !keepRefusal
+		}
+		// Written even when empty: the reconcile's status patch preserves a
+		// helm.release. key the server holds, but restores a deleted one
+		// from its own stale snapshot.
+		prev, had := host.Status.Attributes[AttributeCompanionReleases]
+		next := nextCompanionRecord(recordedCompanions(host), *recordChange, declaredCompanions(host))
+		host.Status.Attributes[AttributeCompanionReleases] = next
+		return !keepRefusal || !had || prev != next
 	})
 	if patchErr != nil {
 		if !apierrors.IsNotFound(patchErr) {
@@ -972,8 +1044,8 @@ func (r *KDexHostReconciler) checkHelmRefusal(host *kdexv1alpha1.KDexHost) error
 // release labels, and never reads the spec this refuses.
 func (r *KDexHostReconciler) recordHelmRefusal(ctx context.Context, key types.NamespacedName, latest *kdexv1alpha1.KDexHost, hash string, refusal *refusalError) error {
 	// A run queued for an earlier spec must not install now: the spec as it
-	// stands is refused.
-	r.cancelHelmOperation(key)
+	// stands is refused. One already started finishes what it began.
+	r.cancelQueuedHelmRun(key)
 
 	attrs := latest.Status.Attributes
 	if attrs[AttributeHelmReleaseStatus] == HelmStatusFailed && attrs[AttributeHelmReleaseHash] == hash && attrs[AttributeHelmReleaseError] == refusal.Error() {
