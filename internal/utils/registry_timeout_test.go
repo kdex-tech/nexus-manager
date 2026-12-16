@@ -288,6 +288,62 @@ func TestFetchBudget_BoundsTheBytesOfAnyResponse(t *testing.T) {
 	}
 }
 
+// io.Reader lets a caller use the bytes a Read returns and drop the error
+// that came with them, and Go 1.27's encoding/json Decoder (json/v2
+// underneath) does: it reads on while a Read still returns bytes. So a spent
+// budget must stop the bytes, not only report itself, or such a reader
+// decodes page after page past it (kdex-tech/nexus-manager#71). A response
+// that just fits the budget still reads to its end.
+func TestFetchBudget_StopsAReaderThatDropsTheError(t *testing.T) {
+	const limit = 1 << 20
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := 4 << 20
+		if r.URL.Path == "/fits" {
+			size = limit
+		}
+		_, _ = w.Write(make([]byte, size))
+	}))
+	defer srv.Close()
+
+	// readLikeJSONv2 reads body as Go 1.27's json Decoder fills its buffer:
+	// on while any Read returns bytes, stopping only at an error with none.
+	readLikeJSONv2 := func(path string) (int64, error) {
+		limits := testLimits(time.Minute, time.Minute, 100)
+		limits.maxBytes = limit
+		c := &http.Client{Transport: newFetchBudget(http.DefaultTransport, limits)}
+		resp, err := c.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var total int64
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := resp.Body.Read(buf)
+			total += int64(n)
+			if n > 0 {
+				continue
+			}
+			if err != nil {
+				return total, err
+			}
+		}
+	}
+
+	total, err := readLikeJSONv2("/past")
+	if !errors.Is(err, errFetchBudget) {
+		t.Errorf("reading 4MiB within a 1MiB budget ended with %v, want the fetch budget exhausted", err)
+	}
+	if total > limit+1 {
+		t.Errorf("a reader that drops the error with the bytes read %d bytes within a %d byte budget", total, limit)
+	}
+
+	total, err = readLikeJSONv2("/fits")
+	if !errors.Is(err, io.EOF) || total != limit {
+		t.Errorf("reading a response of exactly the budget = %d bytes, %v; want %d bytes, io.EOF", total, err, limit)
+	}
+}
+
 // An insecure or plain-HTTP registry is reached directly, as it always was: a
 // proxy taken from the environment would carry its credentials in the clear,
 // and an in-cluster registry missing from NO_PROXY would become unreachable.

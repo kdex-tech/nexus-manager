@@ -604,14 +604,32 @@ type budgetedBody struct {
 	budget *fetchBudget
 }
 
+// Read reads at most one byte past the fetch's byte budget, the byte that
+// shows the budget is spent, and once it is spent reads nothing more and
+// returns only the error. Returning bytes alongside the error is not enough
+// to stop a reader: io.Reader lets a caller use the bytes and drop the error,
+// and the encoding/json Decoder of Go 1.27 (json/v2 underneath) does, which
+// let a tag listing decode page after page past its budget.
 func (b *budgetedBody) Read(p []byte) (int, error) {
+	limit := b.budget.limits.maxBytes
+	remaining := limit - b.budget.read.Load()
+	if remaining < 0 {
+		return 0, b.spent(limit)
+	}
+	if int64(len(p)) > remaining+1 {
+		p = p[:remaining+1]
+	}
 	n, err := b.ReadCloser.Read(p)
-	if limit := b.budget.limits.maxBytes; b.budget.read.Add(int64(n)) > limit {
-		return n, fmt.Errorf("%w: more than %d bytes read from the registry; a chart that needs more is let through "+
-			"by raising the manager's --registry-fetch-max-bytes (chart value "+
-			"controllerManager.container.registryFetchMaxBytes), and its memory limit with it", errFetchBudget, limit)
+	if b.budget.read.Add(int64(n)) > limit {
+		return n, b.spent(limit)
 	}
 	return n, err
+}
+
+func (b *budgetedBody) spent(limit int64) error {
+	return fmt.Errorf("%w: more than %d bytes read from the registry; a chart that needs more is let through "+
+		"by raising the manager's --registry-fetch-max-bytes (chart value "+
+		"controllerManager.container.registryFetchMaxBytes), and its memory limit with it", errFetchBudget, limit)
 }
 
 func (b *budgetedBody) Close() error {
