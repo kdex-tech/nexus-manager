@@ -27,10 +27,10 @@ func checkHostManagerChartVersion(version string) error {
 	}
 	v, err := semver.StrictNewVersion(version)
 	if err != nil {
-		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is not an exact semantic version; %s", version, chartVersionRemedy)
+		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %s is not an exact semantic version; %s", quoteTenant(version), chartVersionRemedy)
 	}
 	if v.LessThan(semver.MustParse(MinHostManagerChartVersion)) {
-		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %q is older than the minimum supported %s (prereleases of %s count as older); %s", version, MinHostManagerChartVersion, MinHostManagerChartVersion, chartVersionRemedy)
+		return refused(ConditionReasonHostManagerChartUnsupported, "host-manager chart version %s is older than the minimum supported %s (prereleases of %s count as older); %s", quoteTenant(version), MinHostManagerChartVersion, MinHostManagerChartVersion, chartVersionRemedy)
 	}
 	return nil
 }

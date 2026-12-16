@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"github.com/kdex-tech/nexus-manager/internal/utils"
@@ -1334,6 +1335,27 @@ func refused(reason kdexv1alpha1.ConditionReason, format string, args ...any) er
 	return &refusalError{reason: reason, msg: fmt.Sprintf(format, args...)}
 }
 
+// maxQuotedTenantBytes caps each tenant-supplied string a refusal quotes.
+const maxQuotedTenantBytes = 256
+
+// quoteTenant quotes s, a tenant-supplied string, for a refusal message: cut
+// to maxQuotedTenantBytes on a rune boundary, the cut marked "…". The CRD
+// bounds none of a companion's chart, repository or version, nor the
+// host-manager version, and a refusal quoting one whole could exceed the API
+// server's 32768-byte limit on a condition message: the status patch that
+// reports the refusal would fail, and the host would retry with backoff
+// instead of showing Degraded.
+func quoteTenant(s string) string {
+	if len(s) <= maxQuotedTenantBytes {
+		return strconv.Quote(s)
+	}
+	cut := maxQuotedTenantBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strconv.Quote(s[:cut] + "…")
+}
+
 // checkCompanionSources refuses every companion that is not an OCI chart
 // reference. A companion is tenant input, and only a registry fetch is bounded
 // (time, requests, bytes): a local path would read the operator's filesystem,
@@ -1346,10 +1368,10 @@ func checkCompanionSources(host *kdexv1alpha1.KDexHost) error {
 	}
 	for _, companion := range host.Spec.Helm.CompanionCharts {
 		if !strings.HasPrefix(companion.Chart, "oci://") {
-			return refused(ConditionReasonCompanionChartRefused, "companion chart %q: chart %q must be an oci:// reference", companion.Name, companion.Chart)
+			return refused(ConditionReasonCompanionChartRefused, "companion chart %q: chart %s must be an oci:// reference", companion.Name, quoteTenant(companion.Chart))
 		}
 		if companion.Repository != "" {
-			return refused(ConditionReasonCompanionChartRefused, "companion chart %q: repository %q is not supported; companions are fetched from oci:// references only", companion.Name, companion.Repository)
+			return refused(ConditionReasonCompanionChartRefused, "companion chart %q: repository %s is not supported; companions are fetched from oci:// references only", companion.Name, quoteTenant(companion.Repository))
 		}
 	}
 	return nil
