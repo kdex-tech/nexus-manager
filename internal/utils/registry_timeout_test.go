@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -341,6 +342,38 @@ func TestFetchBudget_StopsAReaderThatDropsTheError(t *testing.T) {
 	total, err = readLikeJSONv2("/fits")
 	if !errors.Is(err, io.EOF) || total != limit {
 		t.Errorf("reading a response of exactly the budget = %d bytes, %v; want %d bytes, io.EOF", total, err, limit)
+	}
+}
+
+// --registry-fetch-max-bytes only rejects values <= 0, so the largest budget
+// an operator can set must still read a body: the byte past the budget is
+// counted without adding to it, which would overflow.
+func TestFetchBudget_TheLargestBudgetReadsABody(t *testing.T) {
+	body := []byte(`{"name":"charts/c","tags":["1.0.0"]}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	limits := testLimits(time.Minute, time.Minute, 100)
+	limits.maxBytes = math.MaxInt64
+	c := &http.Client{Transport: newFetchBudget(http.DefaultTransport, limits)}
+
+	resp, err := c.Get(srv.URL + "/v2/charts/c/tags/list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var got []byte
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("reading a body within a math.MaxInt64 budget panicked: %v", r)
+			}
+		}()
+		got, err = io.ReadAll(resp.Body)
+	}()
+	if err != nil || string(got) != string(body) {
+		t.Errorf("reading a body within a math.MaxInt64 budget = %q, %v; want %q, nil", got, err, body)
 	}
 }
 

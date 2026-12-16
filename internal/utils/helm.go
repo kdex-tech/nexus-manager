@@ -610,13 +610,20 @@ type budgetedBody struct {
 // to stop a reader: io.Reader lets a caller use the bytes and drop the error,
 // and the encoding/json Decoder of Go 1.27 (json/v2 underneath) does, which
 // let a tag listing decode page after page past its budget.
+//
+// The budget is shared by every response of a fetch, and its check and count
+// are not one atomic step, so concurrent bodies (oras copies blobs in
+// parallel) can overshoot it, by at most one buffer each; it is approximate,
+// and the next Read of any body stops on it.
 func (b *budgetedBody) Read(p []byte) (int, error) {
 	limit := b.budget.limits.maxBytes
 	remaining := limit - b.budget.read.Load()
 	if remaining < 0 {
 		return 0, b.spent(limit)
 	}
-	if int64(len(p)) > remaining+1 {
+	// Compared without adding to remaining, which overflows when the budget
+	// is math.MaxInt64; len(p)-1 cannot.
+	if int64(len(p))-1 > remaining {
 		p = p[:remaining+1]
 	}
 	n, err := b.ReadCloser.Read(p)
