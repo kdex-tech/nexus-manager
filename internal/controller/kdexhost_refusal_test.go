@@ -57,13 +57,20 @@ func newRefusedHostReconciler(t *testing.T, mock *MockHelmClient, helm *kdexv1al
 	host.Spec.Helm = helm
 	r, fc := newHelmReconciler(t, mock, nil, host)
 	r.RequeueDelay = time.Second
+	createDefaultTranslation(t, fc)
+	return r, fc, types.NamespacedName{Namespace: "ns", Name: "my-host"}
+}
+
+// createDefaultTranslation creates the ready default translation a full
+// reconcile of a host waits for.
+func createDefaultTranslation(t *testing.T, fc client.Client) {
+	t.Helper()
 	tr := &kdexv1alpha1.KDexClusterTranslation{ObjectMeta: metav1.ObjectMeta{Name: "kdex-default-translation"}}
 	kdexv1alpha1.SetConditions(&tr.Status.Conditions, kdexv1alpha1.ConditionStatuses{Ready: metav1.ConditionTrue},
 		kdexv1alpha1.ConditionReasonReconcileSuccess, "ready")
 	if err := fc.Create(t.Context(), tr); err != nil {
 		t.Fatal(err)
 	}
-	return r, fc, types.NamespacedName{Namespace: "ns", Name: "my-host"}
 }
 
 // assertRefused checks the host shows its refusal: a failed run, Degraded

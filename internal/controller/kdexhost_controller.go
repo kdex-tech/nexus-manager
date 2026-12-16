@@ -135,6 +135,14 @@ type KDexHostReconciler struct {
 // disabled in this release, so the list is ignored.
 const ConditionReferenceNamespacesDisabled = "ReferenceNamespacesDisabled"
 
+// conditionLegacyRBACPresent is a condition this operator no longer sets.
+// Release B (v0.9.0) deleted the legacy-RBAC cleanup that kept it current, but
+// hosts reconciled by an earlier build still carry it, frozen at its last
+// value (typically Unknown, LegacyRBACReadFailed). Reconcile drops it from
+// their status; nothing else would. Remove this once no host can still carry
+// it.
+const conditionLegacyRBACPresent = "LegacyRBACPresent"
+
 func setReferenceNamespacesCondition(host *kdexv1alpha1.KDexHost) {
 	if len(host.Spec.ReferenceNamespaces) == 0 {
 		meta.RemoveStatusCondition(&host.Status.Conditions, ConditionReferenceNamespacesDisabled)
@@ -215,6 +223,9 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 		latestHost.Status = host.Status
 		latestHost.Status.ObservedGeneration = host.Generation
+		// Rides on this patch, which carries it only when there was one to
+		// drop.
+		meta.RemoveStatusCondition(&latestHost.Status.Conditions, conditionLegacyRBACPresent)
 
 		if updateErr := r.Status().Patch(ctx, latestHost, patch); updateErr != nil {
 			if apierrors.IsConflict(updateErr) {

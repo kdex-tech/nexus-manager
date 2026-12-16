@@ -151,5 +151,6 @@ status, content-kind status); the D2 grants (impersonate `kdex-installer`, roleb
 
 - `kdex-host-manager/docs/superpowers/specs/2026-11-11-privilege-redesign-design.md`,
   Migration step 4: mark done.
-- The `LegacyRBACPresent` condition disappears from host status; drop it from
-  any user docs that mention it.
+- The `LegacyRBACPresent` condition is no longer set; v0.9.2 strips it from
+  any host that still carries it from a pre-release-B build. Drop it from any
+  user docs that mention it.
