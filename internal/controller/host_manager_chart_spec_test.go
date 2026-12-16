@@ -311,7 +311,8 @@ func TestReconcile_KeepsTheHelmRunsRefusalReason(t *testing.T) {
 			host.Finalizers = []string{hostFinalizerName}
 			host.Spec.Helm = tt.helm
 			r, fc := newHelmReconciler(t, NewMockHelmClient(nil), nil, host)
-			// Long enough that the second pass finds the failed run in backoff.
+			// Long enough that a run the second pass started would still
+			// be in backoff.
 			r.RequeueDelay = time.Hour
 			key := types.NamespacedName{Namespace: "ns", Name: "my-host"}
 			tr := &kdexv1alpha1.KDexClusterTranslation{ObjectMeta: metav1.ObjectMeta{Name: "kdex-default-translation"}}
@@ -321,7 +322,7 @@ func TestReconcile_KeepsTheHelmRunsRefusalReason(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The first pass starts the run, which is refused.
+			// The first pass refuses the host without starting a run.
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
 				t.Fatalf("Reconcile: %v", err)
 			}
@@ -329,13 +330,13 @@ func TestReconcile_KeepsTheHelmRunsRefusalReason(t *testing.T) {
 			if s := getHost(t, fc, "my-host").Status.Attributes[AttributeHelmReleaseStatus]; s != HelmStatusFailed {
 				t.Fatalf("helm status = %q, want %q", s, HelmStatusFailed)
 			}
-			// The second finds it failed and in backoff, and patches the
-			// status around it.
+			// The second finds the refusal recorded, and patches the status
+			// around it.
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
 				t.Fatalf("Reconcile: %v", err)
 			}
 			if r.helmRunInFlight(key) {
-				t.Fatal("the second pass started a run; want it in backoff")
+				t.Fatal("the second pass started a run; want the refusal to stand")
 			}
 
 			got := getHost(t, fc, "my-host")

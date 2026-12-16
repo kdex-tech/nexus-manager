@@ -532,6 +532,11 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 	log.Info("calling reconcileHelmReleases", "host", host.Name)
 	helmOp, err := r.reconcileHelmReleases(ctx, &host, secrets, log)
+	// A refused host is reported below, once the internal host is mirrored.
+	var refusal *refusalError
+	if errors.As(err, &refusal) {
+		err = nil
+	}
 	if err != nil {
 		kdexv1alpha1.SetConditions(
 			&host.Status.Conditions,
@@ -567,6 +572,25 @@ func (r *KDexHostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 
 	log.Info("reconciled", "host", host.Name, "namespace", host.Namespace, "helmOp", helmOp, "internalHostOp", internalHostOp)
+
+	// A refused host installs nothing until its spec changes, and that
+	// change is an event: nothing here can clear the refusal, so a requeue
+	// would only refuse it again (#70). Its Degraded condition says why, and
+	// outranks an unresolved reference, which its own watch wakes.
+	if refusal != nil {
+		log.V(1).Info("host is refused; waiting for a spec change", "host", host.Name, "namespace", host.Namespace, "reason", refusal.reason)
+		kdexv1alpha1.SetConditions(
+			&host.Status.Conditions,
+			kdexv1alpha1.ConditionStatuses{
+				Degraded:    metav1.ConditionTrue,
+				Progressing: metav1.ConditionFalse,
+				Ready:       metav1.ConditionFalse,
+			},
+			refusal.reason,
+			refusal.Error(),
+		)
+		return ctrl.Result{}, nil
+	}
 
 	// If an optional reference (theme, script library) was unresolved, the spec
 	// has now been mirrored to the KDexInternalHost. Stop here with the

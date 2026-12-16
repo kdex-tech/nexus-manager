@@ -455,6 +455,21 @@ func (r *KDexHostReconciler) reconcileHelmReleases(ctx context.Context, host *kd
 		return controllerutil.OperationResultNone, fmt.Errorf("failed to compute helm release hash: %w", err)
 	}
 
+	key := client.ObjectKeyFromObject(host)
+
+	// A refusal is decided from the spec and the operator's configuration
+	// alone, with nothing fetched, so it is decided here and not behind the
+	// render slot, where a refused host would queue behind every real render
+	// only to be refused again. And it is not retried: only a change to what
+	// the hash covers can clear it, and a spec change is an event (#70).
+	if err := r.checkHelmRefusal(host); err != nil {
+		var refusal *refusalError
+		if !errors.As(err, &refusal) {
+			return controllerutil.OperationResultNone, err
+		}
+		return controllerutil.OperationResultNone, r.recordHelmRefusal(ctx, key, latestHost, currentHash, refusal)
+	}
+
 	// Check if a Helm operation is already in progress using the latest status from the server
 	status := latestHost.Status.Attributes[AttributeHelmReleaseStatus]
 	recordedHash := latestHost.Status.Attributes[AttributeHelmReleaseHash]
@@ -465,7 +480,6 @@ func (r *KDexHostReconciler) reconcileHelmReleases(ctx context.Context, host *kd
 	secretsHash := utils.HashSecrets(secrets)
 	sameRun := recordedHash == currentHash && latestHost.Status.Attributes[AttributeHelmReleaseSecretsHash] == secretsHash
 
-	key := client.ObjectKeyFromObject(host)
 	if status == HelmStatusInProgress {
 		// If it's marked in progress in status, check if we actually have a goroutine running for it
 		if r.isHelmOperationActive(key, currentHash) {
@@ -662,16 +676,10 @@ func (r *KDexHostReconciler) runAsyncHelmReconcile(
 		return
 	}
 
-	// 0. Refuse companion sources outright, before anything is installed: a
-	// host whose companions cannot all be fetched safely installs none of its
-	// charts, the host-manager chart included.
-	if err := checkCompanionSources(host); err != nil {
-		r.updateHelmStatus(ctx, namespace, name, hash, err, nil, log)
-		return
-	}
-
-	// Likewise refuse a host-manager chart older than the supported minimum.
-	if err := r.checkHostManagerChart(host); err != nil {
+	// 0. Refuse the host before anything is installed. reconcileHelmReleases
+	// started this run for a spec it did not refuse, but the host just read
+	// live may have been edited since.
+	if err := r.checkHelmRefusal(host); err != nil {
 		r.updateHelmStatus(ctx, namespace, name, hash, err, nil, log)
 		return
 	}
@@ -937,6 +945,46 @@ func (r *KDexHostReconciler) checkHostManagerChart(host *kdexv1alpha1.KDexHost) 
 		return err
 	}
 	return checkHostManagerChartVersion(spec.Version)
+}
+
+// checkHelmRefusal returns the *refusalError of a host the operator will not
+// install anything for: one with a companion it does not fetch -- a host whose
+// companions cannot all be fetched safely installs none of its charts, the
+// host-manager chart included -- or one whose host-manager chart is below the
+// supported minimum. Both are decided from the spec and the operator's
+// configuration alone, with nothing fetched. Any other error is a failure to
+// decide.
+func (r *KDexHostReconciler) checkHelmRefusal(host *kdexv1alpha1.KDexHost) error {
+	if err := checkCompanionSources(host); err != nil {
+		return err
+	}
+	return r.checkHostManagerChart(host)
+}
+
+// recordHelmRefusal reports a refused host's helm run as failed under the
+// refusal's reason, for hash, without starting one, and returns the refusal --
+// or the error that kept it from being recorded. A refusal already recorded
+// for hash is not written again: latest is the host as last read, and a
+// refused host that writes nothing raises no event to wake it again.
+//
+// Teardown is untouched by a refusal: it uninstalls from the record and the
+// release labels, and never reads the spec this refuses.
+func (r *KDexHostReconciler) recordHelmRefusal(ctx context.Context, key types.NamespacedName, latest *kdexv1alpha1.KDexHost, hash string, refusal *refusalError) error {
+	// A run queued for an earlier spec must not install now: the spec as it
+	// stands is refused.
+	r.cancelHelmOperation(key)
+
+	attrs := latest.Status.Attributes
+	if attrs[AttributeHelmReleaseStatus] == HelmStatusFailed && attrs[AttributeHelmReleaseHash] == hash && attrs[AttributeHelmReleaseError] == refusal.Error() {
+		return refusal
+	}
+	if _, err := r.patchHostStatus(ctx, key, func(host *kdexv1alpha1.KDexHost) bool {
+		setHelmOutcome(host, hash, r.ControllerID, refusal)
+		return true
+	}); err != nil {
+		return fmt.Errorf("failed to record the host's refusal: %w", err)
+	}
+	return refusal
 }
 
 // buildHostManagerChartSpec computes exactly what will be handed to Helm for
