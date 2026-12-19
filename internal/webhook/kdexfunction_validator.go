@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -60,11 +62,133 @@ func (v *KDexFunctionValidator[T]) validate(_ context.Context, obj T) error {
 		}
 	}
 
-	// 2. OpenAPI Validation using vacuum
+	// 2. Security schemes, on the RAW per-op security (kdex-tech/fngogen#25).
+	// This must run before validateOpenAPI, which rewrites every scheme to
+	// bearer for vacuum.
+	if err := validateSecuritySchemes(spec); err != nil {
+		return err
+	}
+
+	// 3. OpenAPI Validation using vacuum
 	if err := v.validateOpenAPI(spec); err != nil {
 		return fmt.Errorf("OpenAPI validation failed: %w", err)
 	}
 
+	return nil
+}
+
+// apiKeySchemes are the requirement keys that mark "this function accepts API
+// keys". At the gate they turn on the PASETO bridge; nothing ever fills their
+// slot, so an alternative containing one can never be satisfied there, and
+// the generated function drops such alternatives (kdex-tech/fngogen#25).
+var apiKeySchemes = map[string]bool{
+	"apiKeyCookie": true,
+	"apiKeyHeader": true,
+	"apiKeyQuery":  true,
+}
+
+// tokenSchemes are the requirement keys whose strings both the gate and the
+// function check against the caller's entitlements.
+var tokenSchemes = map[string]bool{
+	"bearer": true,
+	"oauth2": true,
+}
+
+// refusedSchemes are refused outright: a function only ever receives FATs,
+// so an OpenID Connect requirement can never mean anything to it.
+var refusedSchemes = map[string]bool{
+	"oidc":          true,
+	"openIdConnect": true,
+}
+
+// validateSecuritySchemes walks the RAW per-operation security of every path,
+// before validateOpenAPI rewrites every scheme to bearer for vacuum, and
+// refuses requirements that neither the gate nor the function can honour:
+//
+//  1. an oidc (or openIdConnect) requirement, anywhere;
+//  2. a non-empty security array in which every alternative contains an
+//     apiKey scheme (and none is {}), since nothing can ever satisfy it;
+//  3. an alternative that ANDs an apiKey scheme with bearer or oauth2.
+//
+// Rules 1 and 3 are per alternative and are checked first, so an op made only
+// of mixed alternatives gets the more specific rule-3 message.
+//
+// Security blocks of the wrong shape are left to the other checks, as before.
+func validateSecuritySchemes(spec *kdexv1alpha1.KDexFunctionSpec) error {
+	for _, pathKey := range slices.Sorted(maps.Keys(spec.API.Paths)) {
+		pathItem := spec.API.Paths[pathKey]
+		ops := []struct {
+			name string
+			raw  *runtime.RawExtension
+		}{
+			{"connect", pathItem.Connect},
+			{"delete", pathItem.Delete},
+			{"get", pathItem.Get},
+			{"head", pathItem.Head},
+			{"options", pathItem.Options},
+			{"patch", pathItem.Patch},
+			{"post", pathItem.Post},
+			{"put", pathItem.Put},
+			{"trace", pathItem.Trace},
+		}
+		for _, op := range ops {
+			if op.raw == nil {
+				continue
+			}
+			var parsed struct {
+				Security []map[string]json.RawMessage `json:"security"`
+			}
+			if err := json.Unmarshal(op.raw.Raw, &parsed); err != nil {
+				continue
+			}
+			where := fmt.Sprintf("spec.api.paths[%s].%s", pathKey, op.name)
+			if err := checkOperationSecurity(where, parsed.Security); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkOperationSecurity(where string, security []map[string]json.RawMessage) error {
+	if len(security) == 0 {
+		return nil
+	}
+	allAPIKey := true
+	for i, alt := range security {
+		var apiKey, token string
+		for _, scheme := range slices.Sorted(maps.Keys(alt)) {
+			switch {
+			case refusedSchemes[scheme]:
+				return fmt.Errorf(
+					"%s security[%d]: scheme %q is not supported: a function only receives FATs; use bearer or oauth2",
+					where, i, scheme)
+			case apiKeySchemes[scheme]:
+				if apiKey == "" {
+					apiKey = scheme
+				}
+			case tokenSchemes[scheme]:
+				if token == "" {
+					token = scheme
+				}
+			}
+		}
+		if apiKey != "" && token != "" {
+			return fmt.Errorf(
+				"%s security[%d]: alternative mixes %s with %s, which can never be satisfied at the gate; "+
+					"use separate alternatives, e.g. [{%s: [...]}, {%s: [...]}]",
+				where, i, apiKey, token, token, apiKey)
+		}
+		if apiKey == "" {
+			allAPIKey = false
+		}
+	}
+	if allAPIKey {
+		return fmt.Errorf(
+			"%s: every security alternative requires an apiKey scheme, which nothing can satisfy at the gate; "+
+				"add a bearer or oauth2 alternative (an apiKey scheme only marks that the function also accepts API keys)",
+			where)
+	}
 	return nil
 }
 

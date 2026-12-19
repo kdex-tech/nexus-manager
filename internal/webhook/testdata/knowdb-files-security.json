@@ -1,0 +1,127 @@
+{
+  "/api/v1/files": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "vector_stores:{vector_store_id}:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "vector_stores:{vector_store_id}:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "vector_stores:{vector_store_id}:read"]}
+    ]},
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:create", "vector_stores:{vector_store_id}:write"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:create", "vector_stores:{vector_store_id}:write"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:create", "vector_stores:{vector_store_id}:write"]}
+    ]}
+  },
+  "/api/v1/files/batch_delete": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]}
+    ]}
+  },
+  "/api/v1/files/batch_remime": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/batch_retag": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/batch_tags": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}": {
+    "delete": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:delete"]}
+    ]},
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]},
+    "patch": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]},
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/atoms": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/atoms/{sequence_index}/binary": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/content": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/extractions": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/remime": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/reprocess": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/retag": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/revert": {
+    "post": {"security": [
+      {"bearer": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read", "functions:/api/v1/files:update"]}
+    ]}
+  },
+  "/api/v1/files/{file_id}/wait": {
+    "get": {"security": [
+      {"bearer": ["functions:/api/v1/files:read"]},
+      {"apiKeyHeader": ["functions:/api/v1/files:read"]},
+      {"apiKeyQuery": ["functions:/api/v1/files:read"]}
+    ]}
+  }
+}
