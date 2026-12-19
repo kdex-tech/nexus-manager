@@ -59,6 +59,7 @@ func TestKDexFunctionValidator_SecuritySchemeRules(t *testing.T) {
 		name     string
 		security string
 		contains []string
+		equals   string
 	}{
 		{
 			name:     "oidc is refused",
@@ -95,11 +96,78 @@ func TestKDexFunctionValidator_SecuritySchemeRules(t *testing.T) {
 			security: `[{"bearer":["x"]},{"oauth2":["x"],"apiKeyQuery":["x"]}]`,
 			contains: []string{"security[1]", "apiKeyQuery", "oauth2", "separate alternatives"},
 		},
+		{
+			name:     "an unknown scheme name is refused",
+			security: `[{"bearer":["x"]},{"Bearer":["x"]}]`,
+			equals: `spec.api.paths[/v1/widgets].get security[1]: scheme "Bearer" is not supported; ` +
+				`use bearer, oauth2, apiKeyCookie, apiKeyHeader or apiKeyQuery`,
+		},
+		{
+			name:     "a typo'd scopeless apiKey marker is refused",
+			security: `[{"bearer":[]},{"apikeyHeader":[]}]`,
+			equals: `spec.api.paths[/v1/widgets].get security[1]: scheme "apikeyHeader" is not supported; ` +
+				`use bearer, oauth2, apiKeyCookie, apiKeyHeader or apiKeyQuery`,
+		},
+		{
+			name:     "an unknown name beside bearer in one alternative is refused",
+			security: `[{"bearer":["x"],"jwt":["x"]}]`,
+			equals: `spec.api.paths[/v1/widgets].get security[0]: scheme "jwt" is not supported; ` +
+				`use bearer, oauth2, apiKeyCookie, apiKeyHeader or apiKeyQuery`,
+		},
+		{
+			name:     "an unknown name in an optional-auth op is refused",
+			security: `[{},{"session":[]}]`,
+			equals: `spec.api.paths[/v1/widgets].get security[1]: scheme "session" is not supported; ` +
+				`use bearer, oauth2, apiKeyCookie, apiKeyHeader or apiKeyQuery`,
+		},
+		{
+			name:     "security that is not an array is refused",
+			security: `{"bearer":["x"]}`,
+			equals:   `spec.api.paths[/v1/widgets].get security: want an array of requirement objects, got map[string]interface {}`,
+		},
+		{
+			name:     "security that is a string is refused",
+			security: `"bearer"`,
+			equals:   `spec.api.paths[/v1/widgets].get security: want an array of requirement objects, got string`,
+		},
+		{
+			name:     "a null alternative is refused",
+			security: `[{"bearer":["x"]},null]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: alternative 1: want an object, got <nil>`,
+		},
+		{
+			name:     "a string alternative is refused",
+			security: `["bearer"]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: alternative 0: want an object, got string`,
+		},
+		{
+			name:     "a scheme value that is a string is refused",
+			security: `[{"oauth2":"users:write"}]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: security scheme "oauth2": want an array of strings, got string`,
+		},
+		{
+			name:     "a null scheme value is refused",
+			security: `[{"bearer":null}]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: security scheme "bearer": want an array of strings, got <nil>`,
+		},
+		{
+			name:     "a scheme value holding a number is refused",
+			security: `[{"bearer":[1]}]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: security scheme "bearer": want an array of strings, got an element of float64`,
+		},
+		{
+			name:     "a malformed value in an apiKey alternative is refused",
+			security: `[{"bearer":["x"]},{"apiKeyHeader":"x"}]`,
+			equals:   `spec.api.paths[/v1/widgets].get security: security scheme "apiKeyHeader": want an array of strings, got string`,
+		},
 	}
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := validator.ValidateCreate(ctx, schemeFunction(t, tc.security))
 			require.Error(t, err)
+			if tc.equals != "" {
+				assert.Equal(t, tc.equals, err.Error())
+			}
 			for _, s := range tc.contains {
 				assert.Contains(t, err.Error(), s)
 			}

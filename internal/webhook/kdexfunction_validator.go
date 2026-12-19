@@ -152,48 +152,66 @@ var refusedSchemes = map[string]bool{
 	"openIdConnect": true,
 }
 
+// rawOperation is one of a path item's operation slots, by lower-case method.
+type rawOperation struct {
+	name string
+	raw  *runtime.RawExtension
+}
+
+// rawOperations lists the nine operation slots of pathItem in a fixed order;
+// a slot the spec leaves out has a nil raw.
+func rawOperations(pathItem kdexv1alpha1.PathItem) []rawOperation {
+	return []rawOperation{
+		{"connect", pathItem.Connect},
+		{"delete", pathItem.Delete},
+		{"get", pathItem.Get},
+		{"head", pathItem.Head},
+		{"options", pathItem.Options},
+		{"patch", pathItem.Patch},
+		{"post", pathItem.Post},
+		{"put", pathItem.Put},
+		{"trace", pathItem.Trace},
+	}
+}
+
 // validateSecuritySchemes walks the RAW per-operation security of every path,
 // before validateOpenAPI rewrites every scheme to bearer for vacuum, and
 // refuses requirements that neither the gate nor the function can honour:
 //
 //  1. an oidc (or openIdConnect) requirement, anywhere;
-//  2. a non-empty security array in which every alternative contains an
+//  2. a scheme name other than bearer, oauth2 and the three apiKey markers,
+//     anywhere: the gate never fills it, and a typo must not silently change
+//     what the function checks;
+//  3. a non-empty security array in which every alternative contains an
 //     apiKey scheme (and none is {}), since nothing can ever satisfy it;
-//  3. an alternative that ANDs an apiKey scheme with bearer or oauth2.
+//  4. an alternative that ANDs an apiKey scheme with bearer or oauth2.
 //
-// Rules 1 and 3 are per alternative and are checked first, so an op made only
-// of mixed alternatives gets the more specific rule-3 message.
+// It also refuses a security block of the wrong shape: not an array, an
+// alternative that is not an object (null included), or a scheme value that
+// is not an array of strings. Admission thus refuses everything fngogen
+// refuses at generation, with the same wording after the location (fngogen
+// says "security of METHOD /path", this says "spec.api.paths[/path].method").
 //
-// Security blocks of the wrong shape are left to the other checks, as before.
+// Within an alternative the value shapes are checked first, then the names in
+// sorted order; rules 1, 2 and 4 are per alternative and come before rule 3,
+// so an op made only of mixed alternatives gets the more specific message.
+// An operation that is not a JSON object is left to vacuum.
 func validateSecuritySchemes(spec *kdexv1alpha1.KDexFunctionSpec) error {
 	for _, pathKey := range slices.Sorted(maps.Keys(spec.API.Paths)) {
-		pathItem := spec.API.Paths[pathKey]
-		ops := []struct {
-			name string
-			raw  *runtime.RawExtension
-		}{
-			{"connect", pathItem.Connect},
-			{"delete", pathItem.Delete},
-			{"get", pathItem.Get},
-			{"head", pathItem.Head},
-			{"options", pathItem.Options},
-			{"patch", pathItem.Patch},
-			{"post", pathItem.Post},
-			{"put", pathItem.Put},
-			{"trace", pathItem.Trace},
-		}
-		for _, op := range ops {
+		for _, op := range rawOperations(spec.API.Paths[pathKey]) {
 			if op.raw == nil {
 				continue
 			}
-			var parsed struct {
-				Security []map[string]json.RawMessage `json:"security"`
-			}
+			var parsed map[string]any
 			if err := json.Unmarshal(op.raw.Raw, &parsed); err != nil {
 				continue
 			}
 			where := fmt.Sprintf("spec.api.paths[%s].%s", pathKey, op.name)
-			if err := checkOperationSecurity(where, parsed.Security); err != nil {
+			security, err := securityAlternatives(parsed, where+" security")
+			if err != nil {
+				return err
+			}
+			if err := checkOperationSecurity(where, security); err != nil {
 				return err
 			}
 		}
@@ -201,12 +219,56 @@ func validateSecuritySchemes(spec *kdexv1alpha1.KDexFunctionSpec) error {
 	return nil
 }
 
-func checkOperationSecurity(where string, security []map[string]json.RawMessage) error {
+// securityAlternatives returns op's security alternatives. An absent or null
+// security is no alternatives; any other value that is not an array of
+// objects is an error naming where.
+func securityAlternatives(op map[string]any, where string) ([]map[string]any, error) {
+	raw, ok := op["security"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	sec, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: want an array of requirement objects, got %T", where, raw)
+	}
+	alts := make([]map[string]any, len(sec))
+	for i, a := range sec {
+		alt, ok := a.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s: alternative %d: want an object, got %T", where, i, a)
+		}
+		alts[i] = alt
+	}
+	return alts, nil
+}
+
+// checkSchemeValues refuses a scheme value in alt that is not an array of
+// strings; read leniently, {"oauth2": "users:write"} would be a requirement
+// nothing checks. where names the security block.
+func checkSchemeValues(where string, alt map[string]any) error {
+	for _, name := range slices.Sorted(maps.Keys(alt)) {
+		list, ok := alt[name].([]any)
+		if !ok {
+			return fmt.Errorf("%s: security scheme %q: want an array of strings, got %T", where, name, alt[name])
+		}
+		for _, v := range list {
+			if _, ok := v.(string); !ok {
+				return fmt.Errorf("%s: security scheme %q: want an array of strings, got an element of %T", where, name, v)
+			}
+		}
+	}
+	return nil
+}
+
+func checkOperationSecurity(where string, security []map[string]any) error {
 	if len(security) == 0 {
 		return nil
 	}
 	allAPIKey := true
 	for i, alt := range security {
+		if err := checkSchemeValues(where+" security", alt); err != nil {
+			return err
+		}
 		var apiKey, token string
 		for _, scheme := range slices.Sorted(maps.Keys(alt)) {
 			switch {
@@ -222,6 +284,10 @@ func checkOperationSecurity(where string, security []map[string]json.RawMessage)
 				if token == "" {
 					token = scheme
 				}
+			default:
+				return fmt.Errorf(
+					"%s security[%d]: scheme %q is not supported; use bearer, oauth2, apiKeyCookie, apiKeyHeader or apiKeyQuery",
+					where, i, scheme)
 			}
 		}
 		if apiKey != "" && token != "" {
@@ -319,22 +385,7 @@ func (v *KDexFunctionValidator[T]) validateOpenAPI(spec *kdexv1alpha1.KDexFuncti
 		}
 
 		// Add operations
-		ops := []struct {
-			name string
-			raw  *runtime.RawExtension
-		}{
-			{"connect", pathItem.Connect},
-			{"delete", pathItem.Delete},
-			{"get", pathItem.Get},
-			{"head", pathItem.Head},
-			{"options", pathItem.Options},
-			{"patch", pathItem.Patch},
-			{"post", pathItem.Post},
-			{"put", pathItem.Put},
-			{"trace", pathItem.Trace},
-		}
-
-		for _, opInfo := range ops {
+		for _, opInfo := range rawOperations(pathItem) {
 			if opInfo.raw != nil {
 				var op map[string]any
 				if err := json.Unmarshal(opInfo.raw.Raw, &op); err == nil {
