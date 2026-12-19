@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -14,6 +15,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
+// The webhook is registered for the kdexfunctions/status subresource too (the
+// chart mirrors this marker), so ValidateUpdate lets every subresource write
+// through: the validator checks the spec, which a status write cannot change.
 // +kubebuilder:webhook:path=/validate-kdex-dev-v1alpha1-kdexfunction,mutating=false,failurePolicy=Ignore,sideEffects=None,groups=kdex.dev,resources=kdexfunctions;kdexfunctions/status,verbs=create;update,versions=v1alpha1,name=validate.kdexfunction.kdex.dev,admissionReviewVersions=v1
 
 type KDexFunctionValidator[T runtime.Object] struct {
@@ -22,18 +26,63 @@ type KDexFunctionValidator[T runtime.Object] struct {
 var _ admission.Validator[*kdexv1alpha1.KDexFunction] = &KDexFunctionValidator[*kdexv1alpha1.KDexFunction]{}
 
 func (v *KDexFunctionValidator[T]) ValidateCreate(ctx context.Context, obj T) (admission.Warnings, error) {
-	return nil, v.validate(ctx, obj)
+	return nil, v.validate(ctx, obj, true)
 }
 
+// ValidateUpdate never blocks a function that is being deleted (a finalizer
+// removal must go through, or the CR hangs in Terminating) or a write to a
+// subresource such as status. It applies the security-scheme rules only when
+// spec.api.paths changed, so a function stored before a rule existed keeps
+// working until its paths are edited (kdex-tech/fngogen#25).
 func (v *KDexFunctionValidator[T]) ValidateUpdate(ctx context.Context, oldObj, newObj T) (admission.Warnings, error) {
-	return nil, v.validate(ctx, newObj)
+	newFunction, ok := any(newObj).(*kdexv1alpha1.KDexFunction)
+	if !ok || newFunction == nil {
+		return nil, v.validate(ctx, newObj, true)
+	}
+	if newFunction.DeletionTimestamp != nil {
+		return nil, nil
+	}
+	if req, err := admission.RequestFromContext(ctx); err == nil && req.SubResource != "" {
+		return nil, nil
+	}
+	schemes := true
+	if oldFunction, ok := any(oldObj).(*kdexv1alpha1.KDexFunction); ok && oldFunction != nil {
+		schemes = pathsChanged(oldFunction.Spec.API.Paths, newFunction.Spec.API.Paths)
+	}
+	return nil, v.validate(ctx, newObj, schemes)
+}
+
+// pathsChanged compares two spec.api.paths semantically, as JSON, so a
+// re-serialisation that only reorders keys is not a change. If either side
+// cannot be compared it reports a change, which keeps the rules applied.
+func pathsChanged(oldPaths, newPaths map[string]kdexv1alpha1.PathItem) bool {
+	normalize := func(paths map[string]kdexv1alpha1.PathItem) (any, error) {
+		raw, err := json.Marshal(paths)
+		if err != nil {
+			return nil, err
+		}
+		var out any
+		err = json.Unmarshal(raw, &out)
+		return out, err
+	}
+	oldNorm, err := normalize(oldPaths)
+	if err != nil {
+		return true
+	}
+	newNorm, err := normalize(newPaths)
+	if err != nil {
+		return true
+	}
+	return !reflect.DeepEqual(oldNorm, newNorm)
 }
 
 func (v *KDexFunctionValidator[T]) ValidateDelete(ctx context.Context, obj T) (admission.Warnings, error) {
 	return nil, nil
 }
 
-func (v *KDexFunctionValidator[T]) validate(_ context.Context, obj T) error {
+// validate checks obj; schemes says whether to apply the security-scheme
+// rules (see ValidateUpdate).
+func (v *KDexFunctionValidator[T]) validate(_ context.Context, obj T, schemes bool) error {
 	var function *kdexv1alpha1.KDexFunction
 
 	switch t := any(obj).(type) {
@@ -65,8 +114,10 @@ func (v *KDexFunctionValidator[T]) validate(_ context.Context, obj T) error {
 	// 2. Security schemes, on the RAW per-op security (kdex-tech/fngogen#25).
 	// This must run before validateOpenAPI, which rewrites every scheme to
 	// bearer for vacuum.
-	if err := validateSecuritySchemes(spec); err != nil {
-		return err
+	if schemes {
+		if err := validateSecuritySchemes(spec); err != nil {
+			return err
+		}
 	}
 
 	// 3. OpenAPI Validation using vacuum
