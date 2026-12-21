@@ -1,9 +1,10 @@
 package webhook
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -23,72 +24,131 @@ type webhookConfig struct {
 	} `json:"webhooks"`
 }
 
-var (
-	helmActionLine = regexp.MustCompile(`(?m)^\s*\{\{-?[^\n]*\}\}\s*$\n?`)
-	helmExpression = regexp.MustCompile(`\{\{.*?\}\}`)
-)
+// functionWebhooks names the KDexFunction webhook expected in each
+// configuration kind.
+var functionWebhooks = map[string]string{
+	"MutatingWebhookConfiguration":   "mutate.kdexfunction.kdex.dev",
+	"ValidatingWebhookConfiguration": "validate.kdexfunction.kdex.dev",
+}
 
-// loadWebhookConfigs parses a multi-document webhook manifest. Helm template
-// actions are stripped first (whole-line actions dropped, inline ones replaced
-// by a placeholder) so the chart copy parses as plain YAML too.
-func loadWebhookConfigs(t *testing.T, path string) []webhookConfig {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	require.NoError(t, err)
-	text := helmActionLine.ReplaceAllString(string(raw), "")
-	text = helmExpression.ReplaceAllString(text, "x")
-
+// parseWebhookConfigs parses a multi-document webhook manifest.
+func parseWebhookConfigs(text string) ([]webhookConfig, error) {
 	var configs []webhookConfig
 	for doc := range strings.SplitSeq(text, "\n---") {
 		if strings.TrimSpace(doc) == "" {
 			continue
 		}
 		var cfg webhookConfig
-		require.NoError(t, yaml.Unmarshal([]byte(doc), &cfg), "parse %s", path)
+		if err := yaml.Unmarshal([]byte(doc), &cfg); err != nil {
+			return nil, err
+		}
 		configs = append(configs, cfg)
 	}
-	return configs
+	return configs, nil
+}
+
+// renderChartWebhooks renders the chart's webhook template with helm, so
+// conditionals in the chart are evaluated rather than flattened.
+func renderChartWebhooks(t *testing.T) string {
+	t.Helper()
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not on PATH: skipping the chart half of the KDexFunction webhook registration check")
+	}
+	out, err := exec.Command(helm, "template", "kdex-nexus-manager", filepath.Join("..", "..", "chart"),
+		"--set", "webhook.enable=true",
+		"--show-only", "templates/webhook/webhooks.yaml").CombinedOutput()
+	require.NoError(t, err, "helm template: %s", out)
+	return string(out)
+}
+
+// assertFunctionWebhooksNotOnStatus checks that both KDexFunction webhooks are
+// present in configs and registered on kdexfunctions but not on
+// kdexfunctions/status.
+func assertFunctionWebhooksNotOnStatus(t assert.TestingT, configs []webhookConfig, source string) {
+	found := map[string]bool{}
+	for _, cfg := range configs {
+		name, ok := functionWebhooks[cfg.Kind]
+		if !ok {
+			continue
+		}
+		for _, wh := range cfg.Webhooks {
+			if wh.Name != name {
+				continue
+			}
+			found[cfg.Kind] = true
+			var resources []string
+			for _, rule := range wh.Rules {
+				resources = append(resources, rule.Resources...)
+			}
+			assert.Contains(t, resources, "kdexfunctions", "%s %s", cfg.Kind, name)
+			assert.NotContains(t, resources, "kdexfunctions/status", "%s %s", cfg.Kind, name)
+		}
+	}
+	for kind, name := range functionWebhooks {
+		assert.True(t, found[kind], "%s %s not found in %s", kind, name, source)
+	}
 }
 
 // TestKDexFunctionWebhooks_NotRegisteredOnStatus pins that the KDexFunction
 // webhooks cover the main resource only: a status write cannot change the spec
 // they act on, so registering kdexfunctions/status only adds an admission
 // round-trip to every status update. Both the generated manifest and the
-// hand-maintained chart copy are checked.
+// rendered chart are checked.
 func TestKDexFunctionWebhooks_NotRegisteredOnStatus(t *testing.T) {
-	manifests := []string{
-		filepath.Join("..", "..", "config", "webhook", "manifests.yaml"),
-		filepath.Join("..", "..", "chart", "templates", "webhook", "webhooks.yaml"),
-	}
-	want := map[string]string{
-		"MutatingWebhookConfiguration":   "mutate.kdexfunction.kdex.dev",
-		"ValidatingWebhookConfiguration": "validate.kdexfunction.kdex.dev",
-	}
+	t.Run("manifest", func(t *testing.T) {
+		path := filepath.Join("..", "..", "config", "webhook", "manifests.yaml")
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		configs, err := parseWebhookConfigs(string(raw))
+		require.NoError(t, err, "parse %s", path)
+		assertFunctionWebhooksNotOnStatus(t, configs, path)
+	})
 
-	for _, path := range manifests {
-		t.Run(path, func(t *testing.T) {
-			found := map[string]bool{}
-			for _, cfg := range loadWebhookConfigs(t, path) {
-				name, ok := want[cfg.Kind]
-				if !ok {
-					continue
-				}
-				for _, wh := range cfg.Webhooks {
-					if wh.Name != name {
-						continue
-					}
-					found[cfg.Kind] = true
-					var resources []string
-					for _, rule := range wh.Rules {
-						resources = append(resources, rule.Resources...)
-					}
-					assert.Contains(t, resources, "kdexfunctions", "%s %s", cfg.Kind, name)
-					assert.NotContains(t, resources, "kdexfunctions/status", "%s %s", cfg.Kind, name)
-				}
-			}
-			for kind, name := range want {
-				assert.True(t, found[kind], "%s %s not found in %s", kind, name, path)
-			}
-		})
-	}
+	t.Run("chart", func(t *testing.T) {
+		configs, err := parseWebhookConfigs(renderChartWebhooks(t))
+		require.NoError(t, err, "parse rendered chart")
+		assertFunctionWebhooksNotOnStatus(t, configs, "rendered chart")
+	})
+
+	// The check must flag a status registration in rendered output; a crafted
+	// document stands in for a chart that has one.
+	t.Run("flags a status registration", func(t *testing.T) {
+		crafted := `---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+webhooks:
+  - name: mutate.kdexfunction.kdex.dev
+    rules:
+      - apiGroups:
+          - kdex.dev
+        resources:
+          - kdexfunctions
+          - kdexfunctions/status
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+webhooks:
+  - name: validate.kdexfunction.kdex.dev
+    rules:
+      - apiGroups:
+          - kdex.dev
+        resources:
+          - kdexfunctions
+`
+		configs, err := parseWebhookConfigs(crafted)
+		require.NoError(t, err)
+		rec := &recordingT{}
+		assertFunctionWebhooksNotOnStatus(rec, configs, "crafted")
+		require.Len(t, rec.errors, 1)
+		assert.Contains(t, rec.errors[0], "kdexfunctions/status")
+		assert.Contains(t, rec.errors[0], "mutate.kdexfunction.kdex.dev")
+	})
+}
+
+// recordingT collects assertion failures instead of failing the test.
+type recordingT struct{ errors []string }
+
+func (r *recordingT) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
 }
