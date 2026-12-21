@@ -15,10 +15,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-// The webhook is registered for the kdexfunctions/status subresource too (the
-// chart mirrors this marker), so ValidateUpdate lets every subresource write
-// through: the validator checks the spec, which a status write cannot change.
-// +kubebuilder:webhook:path=/validate-kdex-dev-v1alpha1-kdexfunction,mutating=false,failurePolicy=Ignore,sideEffects=None,groups=kdex.dev,resources=kdexfunctions;kdexfunctions/status,verbs=create;update,versions=v1alpha1,name=validate.kdexfunction.kdex.dev,admissionReviewVersions=v1
+// The webhook is not registered for the kdexfunctions/status subresource (the
+// chart mirrors this marker): the validator checks the spec, which a status
+// write cannot change, so the registration would only add an admission
+// round-trip to every status update. ValidateUpdate still lets any subresource
+// write through in case one is routed here.
+// +kubebuilder:webhook:path=/validate-kdex-dev-v1alpha1-kdexfunction,mutating=false,failurePolicy=Ignore,sideEffects=None,groups=kdex.dev,resources=kdexfunctions,verbs=create;update,versions=v1alpha1,name=validate.kdexfunction.kdex.dev,admissionReviewVersions=v1
 
 type KDexFunctionValidator[T runtime.Object] struct {
 }

@@ -211,7 +211,6 @@ webhooks:
           - v1alpha1
         resources:
           - kdexfunctions
-          - kdexfunctions/status
   - name: mutate.kdexhost.kdex.dev
     clientConfig:
       service:
@@ -545,7 +544,6 @@ webhooks:
           - v1alpha1
         resources:
           - kdexfunctions
-          - kdexfunctions/status
   - name: validate.kdexhost.kdex.dev
     clientConfig:
       service:

@@ -203,7 +203,6 @@ webhooks:
     - UPDATE
     resources:
     - kdexfunctions
-    - kdexfunctions/status
   sideEffects: None
 - admissionReviewVersions:
   - v1
@@ -530,7 +529,6 @@ webhooks:
     - UPDATE
     resources:
     - kdexfunctions
-    - kdexfunctions/status
   sideEffects: None
 - admissionReviewVersions:
   - v1
